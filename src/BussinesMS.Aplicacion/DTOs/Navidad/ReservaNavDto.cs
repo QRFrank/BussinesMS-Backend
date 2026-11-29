@@ -99,6 +99,51 @@ public class ReservaCoberturaNavFiltroDto
     public int? TemporadaId { get; set; }
 }
 
+// GET Reservas/cobertura/clientes: matriz producto × cliente (unidades pendientes de entregar de reservas vigentes)
+public class ReservaPendienteClientesNavDto
+{
+    public List<ReservaPendienteClienteColNavDto> Clientes { get; set; } = new();
+    public List<ReservaPendienteProductoNavDto> Productos { get; set; } = new();
+    public int TotalUnidades { get; set; }
+}
+
+public class ReservaPendienteClienteColNavDto
+{
+    // null = reservas sin cliente (dato viejo)
+    public int? ClienteId { get; set; }
+    public string ClienteNombre { get; set; } = string.Empty;
+    public int TotalUnidades { get; set; }
+}
+
+public class ReservaPendienteProductoNavDto
+{
+    public int ProductoId { get; set; }
+    public string ProductoNombreMostrar { get; set; } = string.Empty;
+    public int? UnidadesPorEmpaque { get; set; }
+    public string? NombreEmpaque { get; set; }
+    public string? Color { get; set; }
+    // Mismo orden que Clientes
+    public List<ReservaPendienteCeldaNavDto> Celdas { get; set; } = new();
+    // Σ pendiente (= reservadoPendiente de Cobertura), y Stock/PorLlegar/Libre idénticos a Cobertura
+    public int Total { get; set; }
+    public int Stock { get; set; }
+    public int PorLlegar { get; set; }
+    public int Libre { get; set; }
+}
+
+public class ReservaPendienteCeldaNavDto
+{
+    public int Unidades { get; set; }
+    public List<ReservaPendienteReservaNavDto> Reservas { get; set; } = new();
+}
+
+public class ReservaPendienteReservaNavDto
+{
+    public int VentaId { get; set; }
+    public int NroVenta { get; set; }
+    public int Unidades { get; set; }
+}
+
 public class ReservaCoberturaNavDto
 {
     public int ProductoId { get; set; }

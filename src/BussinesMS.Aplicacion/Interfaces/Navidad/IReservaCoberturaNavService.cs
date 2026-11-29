@@ -10,6 +10,9 @@ public interface IReservaCoberturaNavService
     // GET Reservas/cobertura: por producto con reservas pendientes de entrega (solo lectura)
     Task<List<ReservaCoberturaNavDto>> ObtenerCoberturaAsync(ReservaCoberturaNavFiltroDto filtro);
 
+    // GET Reservas/cobertura/clientes: matriz producto × cliente con lo pendiente de entregar (solo lectura)
+    Task<ReservaPendienteClientesNavDto> ObtenerPendientePorClienteAsync(ReservaCoberturaNavFiltroDto filtro);
+
     // Por producto (sin contar la reserva excluirVentaId): por llegar, por llegar libre (legado: por llegar − Σ partes sin bloqueo),
     // reservado pendiente y Libre (stock + por llegar − reservado pendiente). Productos sin stock, pedido ni reservas no aparecen (todo 0).
     Task<Dictionary<int, (int PorLlegar, int PorLlegarLibre, int Reservado, int Libre)>> ObtenerPorLlegarAsync(

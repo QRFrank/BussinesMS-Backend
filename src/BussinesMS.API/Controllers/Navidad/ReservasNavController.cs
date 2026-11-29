@@ -55,6 +55,14 @@ public class ReservasNavController : BaseController
         return RespuestaOk(resultado);
     }
 
+    [Menu(152, 151, 154)]
+    [HttpGet("cobertura/clientes")]
+    public async Task<IActionResult> ObtenerPendientePorCliente([FromQuery] ReservaCoberturaNavFiltroDto filtro)
+    {
+        var resultado = await _cobertura.ObtenerPendientePorClienteAsync(filtro);
+        return RespuestaOk(resultado);
+    }
+
     [HttpPost]
     public async Task<IActionResult> Crear([FromBody] CrearReservaNavDto dto)
     {

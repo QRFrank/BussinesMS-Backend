@@ -19,6 +19,7 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
     private readonly IReservaBloqueoNavRepository _bloqueoRepo;
     private readonly IStockAlmacenNavRepository _stockRepo;
     private readonly IProductoNavRepository _productoRepo;
+    private readonly IClienteNavRepository _clienteRepo;
     private readonly IAlmacenRepository _almacenRepo;
     private readonly IAbastecimientoNavService _abastecimiento;
     private readonly IStockNavService _stock;
@@ -32,6 +33,7 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
         IReservaBloqueoNavRepository bloqueoRepo,
         IStockAlmacenNavRepository stockRepo,
         IProductoNavRepository productoRepo,
+        IClienteNavRepository clienteRepo,
         IAlmacenRepository almacenRepo,
         IAbastecimientoNavService abastecimiento,
         IStockNavService stock,
@@ -44,6 +46,7 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
         _bloqueoRepo = bloqueoRepo;
         _stockRepo = stockRepo;
         _productoRepo = productoRepo;
+        _clienteRepo = clienteRepo;
         _almacenRepo = almacenRepo;
         _abastecimiento = abastecimiento;
         _stock = stock;
@@ -53,7 +56,8 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
         _logger = logger;
     }
 
-    private sealed record LineaReserva(int VentaId, DateTime Fecha, int DetalleId, int ProductoId, int Pendiente, int Bloqueado)
+    private sealed record LineaReserva(int VentaId, DateTime Fecha, int DetalleId, int ProductoId, int Pendiente, int Bloqueado,
+        int? ClienteId = null, int NroVenta = 0)
     {
         public int SinBloqueo => Math.Max(0, Pendiente - Bloqueado);
     }
@@ -67,7 +71,7 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
                 && (excluirVentaId == null || v.Id != excluirVentaId))
             .SelectMany(v => v.Detalles
                 .Where(d => d.Unidades > d.UnidadesEntregadas && (productoIds == null || productoIds.Contains(d.ProductoId)))
-                .Select(d => new { VentaId = v.Id, v.Fecha, DetalleId = d.Id, d.ProductoId, Pendiente = d.Unidades - d.UnidadesEntregadas }));
+                .Select(d => new { VentaId = v.Id, v.Fecha, DetalleId = d.Id, d.ProductoId, Pendiente = d.Unidades - d.UnidadesEntregadas, v.ClienteId, v.NroVenta }));
         var lineas = await query.ToListAsync();
         if (lineas.Count == 0) return new List<LineaReserva>();
 
@@ -80,7 +84,7 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
             .ToDictionaryAsync(x => x.DetalleId, x => x.Total);
 
         return lineas
-            .Select(l => new LineaReserva(l.VentaId, l.Fecha, l.DetalleId, l.ProductoId, l.Pendiente, bloqueados.GetValueOrDefault(l.DetalleId)))
+            .Select(l => new LineaReserva(l.VentaId, l.Fecha, l.DetalleId, l.ProductoId, l.Pendiente, bloqueados.GetValueOrDefault(l.DetalleId), l.ClienteId, l.NroVenta))
             .ToList();
     }
 
@@ -273,6 +277,95 @@ public class ReservaCoberturaNavService : IReservaCoberturaNavService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error al obtener cobertura de reservas");
+            throw;
+        }
+    }
+
+    // Matriz producto × cliente con lo pendiente de entregar; Stock/PorLlegar/Libre salen de ObtenerResumenAsync (iguales a Cobertura)
+    public async Task<ReservaPendienteClientesNavDto> ObtenerPendientePorClienteAsync(ReservaCoberturaNavFiltroDto filtro)
+    {
+        try
+        {
+            var temporadaId = await _temporadaActual.ResolverTemporadaIdAsync(filtro.TemporadaId);
+
+            var lineas = await ObtenerLineasAsync(temporadaId, null, null);
+            if (lineas.Count == 0) return new ReservaPendienteClientesNavDto();
+
+            var resumen = await ObtenerResumenAsync(temporadaId, null, lineas);
+
+            var clienteIds = lineas.Where(l => l.ClienteId != null).Select(l => l.ClienteId!.Value).Distinct().ToList();
+            var nombresCliente = clienteIds.Count == 0
+                ? new Dictionary<int, string>()
+                : await _clienteRepo.AsQueryable().AsNoTracking()
+                    .Where(c => clienteIds.Contains(c.Id))
+                    .ToDictionaryAsync(c => c.Id, c => c.Nombre);
+
+            var columnas = lineas
+                .GroupBy(l => l.ClienteId)
+                .Select(g => new ReservaPendienteClienteColNavDto
+                {
+                    ClienteId = g.Key,
+                    ClienteNombre = g.Key != null && nombresCliente.TryGetValue(g.Key.Value, out var n) ? n : "Sin cliente",
+                    TotalUnidades = g.Sum(l => l.Pendiente)
+                })
+                .OrderBy(c => c.ClienteNombre)
+                .ThenBy(c => c.ClienteId)
+                .ToList();
+
+            var productoIds = lineas.Select(l => l.ProductoId).Distinct().ToList();
+            var productos = await _productoRepo.AsQueryable()
+                .AsNoTracking()
+                .Where(p => productoIds.Contains(p.Id))
+                .Select(p => new { p.Id, Nombre = p.Nombre ?? p.Descripcion, p.UnidadesPorEmpaque, p.NombreEmpaque, p.Color })
+                .ToDictionaryAsync(p => p.Id);
+
+            var filas = lineas
+                .GroupBy(l => l.ProductoId)
+                .Select(g =>
+                {
+                    productos.TryGetValue(g.Key, out var p);
+                    var r = resumen.GetValueOrDefault(g.Key) ?? new ResumenProducto(0, 0, 0, 0);
+                    return new ReservaPendienteProductoNavDto
+                    {
+                        ProductoId = g.Key,
+                        ProductoNombreMostrar = p?.Nombre ?? string.Empty,
+                        UnidadesPorEmpaque = p?.UnidadesPorEmpaque,
+                        NombreEmpaque = p?.NombreEmpaque,
+                        Color = p?.Color,
+                        Celdas = columnas.Select(c =>
+                        {
+                            var reservas = g.Where(l => l.ClienteId == c.ClienteId)
+                                .GroupBy(l => new { l.VentaId, l.NroVenta })
+                                .Select(rg => new ReservaPendienteReservaNavDto
+                                {
+                                    VentaId = rg.Key.VentaId,
+                                    NroVenta = rg.Key.NroVenta,
+                                    Unidades = rg.Sum(l => l.Pendiente)
+                                })
+                                .OrderBy(x => x.NroVenta)
+                                .ToList();
+                            return new ReservaPendienteCeldaNavDto { Unidades = reservas.Sum(x => x.Unidades), Reservas = reservas };
+                        }).ToList(),
+                        Total = r.Reservado,
+                        Stock = r.Stock,
+                        PorLlegar = r.PorLlegar,
+                        Libre = r.Libre
+                    };
+                })
+                .OrderBy(f => f.Libre)
+                .ThenBy(f => f.ProductoNombreMostrar)
+                .ToList();
+
+            return new ReservaPendienteClientesNavDto
+            {
+                Clientes = columnas,
+                Productos = filas,
+                TotalUnidades = columnas.Sum(c => c.TotalUnidades)
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error al obtener pendiente por cliente de reservas");
             throw;
         }
     }
